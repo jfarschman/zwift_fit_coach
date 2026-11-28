@@ -29,7 +29,7 @@ VALID_HR_MIN = 40
 ARTIFACT_HR_MAX = 190
 HR_MEDIAN_WINDOW = 5
 HR_COVERAGE_GATE_PCT = 85.0
-MIN_TREND_DURATION_SEC = 600
+MIN_TREND_DURATION_SEC = 1200  # 20 minutes; shorter rides tagged WARMUP_FLUSH
 PAUSE_DELTA_SEC = 1800
 EF_DROP_THRESHOLD = 0.12  # >12% below 90-day rolling baseline
 EF_BASELINE_MIN_RIDES = 3
@@ -305,6 +305,9 @@ def _analyze_single_ride(ride_path_str: str) -> dict[str, Any]:
     hrr_60 = _compute_hrr_60(records, clean_hr, segments) if hr_valid_for_trends else None
 
     anomalies: list[str] = []
+    if active_sec < MIN_TREND_DURATION_SEC:
+        anomalies.append("WARMUP_FLUSH")
+
     if hr_coverage_pct == 0.0:
         anomalies.append("NO_HR")
     elif hr_coverage_pct < HR_COVERAGE_GATE_PCT:
@@ -421,6 +424,7 @@ def _generate_markdown_briefing(
     valid_hr_count = sum(1 for r in rides if r.get("hr_valid_for_trends"))
     no_hr_count = sum(1 for r in rides if "NO_HR" in (r.get("anomalies") or []))
     partial_hr_count = sum(1 for r in rides if "PARTIAL_HR" in (r.get("anomalies") or []))
+    warmup_count = sum(1 for r in rides if "WARMUP_FLUSH" in (r.get("anomalies") or []))
     spike_count = sum(1 for r in rides if "HR_SENSOR_SPIKE" in (r.get("anomalies") or []))
     paused_count = sum(1 for r in rides if "PAUSED_RIDE" in (r.get("anomalies") or []))
 
@@ -440,8 +444,9 @@ def _generate_markdown_briefing(
         "## 1. Dataset Overview & Data Hygiene",
         "",
         f"- **Total Rides:** {total_rides} ({total_hours:.1f} active hours across all sessions; always using `total_timer_time_sec`, never `total_elapsed_time_sec`).",
-        f"- **Cardiovascular Trend Gate (`hr_valid_for_trends`):** **{valid_hr_count}** rides meet the strict criteria (`hr_coverage_pct >= 85%` of active 1s records with `hr > 40 bpm`, and active duration `>= 10 min`).",
-        f"- **HR Coverage Audit:** {no_hr_count} rides with no HR (`NO_HR`), {partial_hr_count} rides with partial dropouts (`PARTIAL_HR`, 1%–84%), and {valid_hr_count} clean >=10m HR rides.",
+        f"- **Cardiovascular Trend Gate (`hr_valid_for_trends`):** **{valid_hr_count}** rides meet the strict criteria (`hr_coverage_pct >= 85%` of active 1s records with `hr > 40 bpm`, and active duration `>= 20 min`).",
+        f"- **Warmup / Leg-Flush Separation (`WARMUP_FLUSH`):** {warmup_count} rides under 20 minutes (`total_timer_time_sec < 1200s`) are retained in total ride counts, hours, and volume rollups, but excluded from `EF_DROP_FLAG` and rolling cardiovascular baselines.",
+        f"- **HR Coverage Audit:** {no_hr_count} rides with no HR (`NO_HR`), {partial_hr_count} rides with partial dropouts (`PARTIAL_HR`, 1%–84%), and {valid_hr_count} clean >=20m HR rides.",
         f"- **2019–2021 Chest-Strap Artifact Filter:** {spike_count} historical rides had raw HR readings `>= 190 bpm` (all in 2019–2021; 0 in 2022–2026). Every ride's HR stream is filtered with a 5-second rolling median and masked for readings `>= 190 bpm` to produce `clean_avg_hr` and `clean_max_hr` while preserving `raw_max_hr`.",
         f"- **Paused Rides (`PAUSED_RIDE`):** {paused_count} rides had `elapsed - timer > 30 min`; active time and contiguous active segments are enforced for rolling peak power (`peak_1m_power`, `peak_5m_power`) and `hrr_60`.",
         "- **Cadence Hygiene:** Early 2019 rides without a cadence sensor (`avg_cadence == 0`) are excluded from cadence averages.",
@@ -879,7 +884,7 @@ def _generate_html_report(
     <div class="card">
       <div class="kpi-label">Total Rides</div>
       <div class="kpi-val">{total_rides:,}</div>
-      <div class="delta neutral">{valid_hr_count:,} valid HR rides (&ge;85% cov, &ge;10m)</div>
+      <div class="delta neutral">{valid_hr_count:,} valid HR rides (&ge;85% cov, &ge;20m)</div>
     </div>
     <div class="card">
       <div class="kpi-label">Active Hours</div>
@@ -917,7 +922,7 @@ def _generate_html_report(
   <div class="chart-grid">
     <div class="chart-card">
       <h3>1. Efficiency Factor (EF = Power / Clean Avg HR)</h3>
-      <p class="chart-note">30-day rolling mean vs. 90-day baseline across valid HR rides (&ge;85% coverage, &ge;10 min). Red dots mark EF_DROP_FLAG rides (&gt;12% below 90d baseline).</p>
+      <p class="chart-note">30-day rolling mean vs. 90-day baseline across valid HR rides (&ge;85% coverage, &ge;20 min; excludes WARMUP_FLUSH rides). Red dots mark EF_DROP_FLAG rides (&gt;12% below 90d baseline).</p>
       <div class="chart-wrap"><canvas id="chartEf"></canvas></div>
     </div>
     <div class="chart-card">
