@@ -13,7 +13,8 @@ zwift_fit_coach/
 ├── zwift_fit_files/                 # Read-only raw .fit binaries (gitignored)
 ├── data/
 │   ├── rides/                       # Compact per-ride 1s telemetry JSONs (gitignored)
-│   └── rides_summary.json           # Enriched chronological master summary (gitignored)
+│   ├── rides_summary.json           # Enriched chronological master summary (gitignored)
+│   └── milestones.json              # Optional health/training event markers (gitignored)
 ├── reports/                         # Generated HTML & Markdown reports (gitignored)
 │   ├── health_report.html           # Interactive Chart.js report (print-to-PDF ready)
 │   ├── notebooklm_summary.md        # Longitudinal briefing for LLM / NotebookLM analysis
@@ -89,7 +90,7 @@ Zwift does not sync cloud ride history down to local devices (`~/Documents/Zwift
 
 * **Activity count vs. URL count (missing rides):** The **Text File** export only includes rides that have an attached S3 `.fit` URL. Activities saved as **Private** in Zwift, or very short warmups without uploaded `.fit` files, are omitted. To include a missing ride, change its privacy setting to **Public** in the Zwift Companion app, click **Update Activity List** on ZwiftPower, and re-export the text file.
 * **Inspecting omitted activities (Safari):** ZwiftPower loads the entire Activities table in a single JSON request behind the scenes. To inspect rows without `.fit` URLs, open **Develop → Show Web Inspector** (`Cmd + Option + I`) in Safari, select the **Network** tab filtered to **XHR/Fetch**, reload the **Activities** tab, and copy the largest JSON response (`api3.php` / your ZwiftPower ID) to compare against the exported `.txt` file.
-* **Version control:** Raw `.fit` binaries (`zwift_fit_files/`), extracted JSONs (`data/rides/`, `data/rides_summary.json`), and generated reports (`reports/`) are excluded via `.gitignore`. Only scripts, configuration, and documentation are tracked in Git.
+* **Version control:** Raw `.fit` binaries (`zwift_fit_files/`), extracted JSONs & personal milestones (`data/rides/`, `data/rides_summary.json`, `data/milestones.json`), and generated reports (`reports/`) are excluded via `.gitignore`. Only scripts, configuration, and documentation are tracked in Git.
 
 ---
 
@@ -131,8 +132,24 @@ Reads `data/rides/*.json` and `data/rides_summary.json`, applies data hygiene ru
 
 ```bash
 python3 analyze_rides.py
-python3 analyze_rides.py --data-dir data --reports-dir reports
+python3 analyze_rides.py --data-dir data --reports-dir reports --milestones data/milestones.json
 ```
+
+#### Optional Health & Training Milestones (`data/milestones.json`)
+If `data/milestones.json` exists, `analyze_rides.py` overlays each event as a labeled vertical dashed marker on all 4 charts in `reports/health_report.html` (plus a Milestones table card) and inserts a **Health & Training Milestones Timeline** section into `reports/notebooklm_summary.md`. If the file is absent, `analyze_rides.py` runs cleanly without error.
+
+```json
+[
+  {
+    "date": "2022-08-11",
+    "label": "Example Event",
+    "category": "health",
+    "notes": "Brief context explaining the event or training shift."
+  }
+]
+```
+
+Supported `category` styles: `health` / `injury` / `medical` (red), `illness` (amber), `training` / other (indigo).
 
 #### Data Hygiene & Derived Metrics
 - **Active Time Only:** Uses `total_timer_time_sec` everywhere so overnight paused rides never distort averages.

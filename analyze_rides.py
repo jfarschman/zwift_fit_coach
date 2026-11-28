@@ -404,6 +404,44 @@ def _compute_rollup_row(rides: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _load_milestones(milestones_path: Path) -> list[dict[str, Any]]:
+    """Load optional health/training milestones from JSON; returns [] if file is absent."""
+    if not milestones_path.is_file():
+        return []
+    try:
+        raw = json.loads(milestones_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"Warning: could not parse {milestones_path}: {exc}", file=sys.stderr)
+        return []
+    if not isinstance(raw, list):
+        return []
+
+    parsed: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        date_str = str(item.get("date") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not date_str or not label:
+            continue
+        try:
+            dt = datetime.strptime(date_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        parsed.append(
+            {
+                "date": dt.strftime("%Y-%m-%d"),
+                "ts_ms": int(dt.timestamp() * 1000),
+                "quarter": _quarter_label(dt),
+                "label": label,
+                "category": str(item.get("category") or "general").strip().lower(),
+                "notes": str(item.get("notes") or "").strip(),
+            }
+        )
+    parsed.sort(key=lambda m: (m["date"], m["label"]))
+    return parsed
+
+
 def _generate_markdown_briefing(
     rides: list[dict[str, Any]],
     dates: list[datetime | None],
@@ -411,6 +449,7 @@ def _generate_markdown_briefing(
     quarterly_rollups: list[tuple[str, dict[str, Any]]],
     ef_drop_rides_recent: list[dict[str, Any]],
     ef_drop_rides_all: list[dict[str, Any]],
+    milestones: list[dict[str, Any]],
     latest_dt: datetime,
     earliest_dt: datetime,
     out_path: Path,
@@ -464,12 +503,31 @@ def _generate_markdown_briefing(
         f"| Clean Average HR | {_fmt(m30['clean_avg_hr'], '.1f', ' bpm')} | {_fmt(m1y['clean_avg_hr'], '.1f', ' bpm')} |",
         f"| Average Cadence | {_fmt(m30['avg_cadence'], '.1f', ' rpm')} | {_fmt(m1y['avg_cadence'], '.1f', ' rpm')} |",
         f"| Average HRR-60 | {_fmt(m30['avg_hrr_60'], '.1f', ' bpm')} | {_fmt(m1y['avg_hrr_60'], '.1f', ' bpm')} |",
+    ]
+
+    sec_num = 2
+    if milestones:
+        lines.extend([
+            "",
+            f"## {sec_num}. Health & Training Milestones Timeline",
+            "",
+            "| Date | Category | Milestone | Notes |",
+            "| :--- | :--- | :--- | :--- |",
+        ])
+        for m in milestones:
+            notes_cell = m["notes"].replace("|", "\\|") if m["notes"] else "—"
+            label_cell = m["label"].replace("|", "\\|")
+            lines.append(f"| {m['date']} | {m['category']} | **{label_cell}** | {notes_cell} |")
+        sec_num += 1
+
+    lines.extend([
         "",
-        "## 2. Yearly Rollup (2019–2026)",
+        f"## {sec_num}. Yearly Rollup (2019–2026)",
         "",
         "| Year | Rides | Hours | Avg Power (W) | Peak 5m Power (W) | Clean Avg HR (bpm) | Avg Cadence (rpm) | Avg EF | Avg HRR-60 (bpm) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
+    ])
+    sec_num += 1
 
     for yr, row in yearly_rollups:
         lines.append(
@@ -480,11 +538,12 @@ def _generate_markdown_briefing(
 
     lines.extend([
         "",
-        "## 3. Quarterly Rollup (Last 12 Quarters)",
+        f"## {sec_num}. Quarterly Rollup (Last 12 Quarters)",
         "",
         "| Quarter | Rides | Hours | Avg Power (W) | Peak 5m Power (W) | Clean Avg HR (bpm) | Avg Cadence (rpm) | Avg EF | Avg HRR-60 (bpm) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
+    sec_num += 1
 
     for q_lbl, row in quarterly_rollups[-12:]:
         lines.append(
@@ -495,11 +554,12 @@ def _generate_markdown_briefing(
 
     lines.extend([
         "",
-        "## 4. Last 30 Rides Detail",
+        f"## {sec_num}. Last 30 Rides Detail",
         "",
         "| Date | Duration (min) | Avg Power (W) | Clean Avg HR (bpm) | Cadence (rpm) | EF | HRR-60 (bpm) | Flags |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
     ])
+    sec_num += 1
 
     for r in reversed(rides[-30:]):
         dt_str = (r.get("start_time") or "")[:10]
@@ -515,7 +575,7 @@ def _generate_markdown_briefing(
 
     lines.extend([
         "",
-        "## 5. Flagged Anomalies Log",
+        f"## {sec_num}. Flagged Anomalies Log",
         "",
         f"- **All-time `EF_DROP_FLAG` rides:** {len(ef_drop_rides_all)} (of {valid_hr_count} valid HR rides)",
         f"- **Recent `EF_DROP_FLAG` rides (last 12 months):** {len(ef_drop_rides_recent)}",
@@ -560,6 +620,7 @@ def _generate_html_report(
     roll30_hrr: list[float | None],
     quarterly_rollups: list[tuple[str, dict[str, Any]]],
     ef_drop_rides_recent: list[dict[str, Any]],
+    milestones: list[dict[str, Any]],
     latest_dt: datetime,
     earliest_dt: datetime,
     out_path: Path,
@@ -674,6 +735,34 @@ def _generate_html_report(
         )
     spike_table_body = "\n".join(spike_rows_html) if spike_rows_html else '<tr><td colspan="5" class="empty">None</td></tr>'
 
+    # Milestones card HTML (only shown when milestones exist)
+    if milestones:
+        m_rows_html = []
+        for m in milestones:
+            cat = m["category"]
+            cat_cls = "tag-flag" if cat in ("health", "injury", "medical") else (
+                "tag-warn" if cat == "illness" else "tag-info"
+            )
+            m_rows_html.append(
+                f"<tr>"
+                f"<td>{html.escape(m['date'])}</td>"
+                f"<td><span class='tag {cat_cls}'>{html.escape(cat)}</span></td>"
+                f"<td><strong>{html.escape(m['label'])}</strong></td>"
+                f"<td>{html.escape(m['notes']) if m['notes'] else '—'}</td>"
+                f"</tr>"
+            )
+        milestones_card_html = (
+            '<div class="card">\n'
+            '      <h3 style="margin:0 0 8px;font-size:1rem;">Health &amp; Training Milestones (Plotted on Charts Above)</h3>\n'
+            '      <table>\n'
+            '        <thead><tr><th>Date</th><th>Category</th><th>Milestone</th><th>Notes</th></tr></thead>\n'
+            f'        <tbody>\n{"".join(m_rows_html)}\n        </tbody>\n'
+            '      </table>\n'
+            '    </div>\n'
+        )
+    else:
+        milestones_card_html = ""
+
     chart_payload = json.dumps(
         {
             "ef30": ef_30_pts,
@@ -688,6 +777,16 @@ def _generate_html_report(
             "qP5m": q_p5m,
             "minTs": int(earliest_dt.timestamp() * 1000),
             "maxTs": int(latest_dt.timestamp() * 1000),
+            "milestones": [
+                {
+                    "date": m["date"],
+                    "tsMs": m["ts_ms"],
+                    "quarter": m["quarter"],
+                    "label": m["label"],
+                    "category": m["category"],
+                }
+                for m in milestones
+            ],
         },
         separators=(",", ":"),
     )
@@ -839,6 +938,16 @@ def _generate_html_report(
     color: #991b1b;
     border: 1px solid #fecaca;
   }}
+  .tag-warn {{
+    background: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fde68a;
+  }}
+  .tag-info {{
+    background: #eef2ff;
+    color: #3730a3;
+    border: 1px solid #c7d2fe;
+  }}
   .table-grid {{
     display: grid;
     grid-template-columns: 1fr;
@@ -944,6 +1053,7 @@ def _generate_html_report(
 
   <h2>Health &amp; Anomaly Watchlist</h2>
   <div class="table-grid">
+    {milestones_card_html}
     <div class="card">
       <h3 style="margin:0 0 8px;font-size:1rem;">Recent EF_DROP_FLAG Rides (Last 12 Months)</h3>
       <table>
@@ -1025,6 +1135,102 @@ const baseTooltip = {{
     title: (items) => items.length ? fmtDate(items[0].parsed.x) : '',
   }},
 }};
+
+function milestoneColors(cat) {{
+  if (cat === 'health' || cat === 'injury' || cat === 'medical') {{
+    return {{ line: 'rgba(220,38,38,0.85)', bg: '#fef2f2', border: '#fca5a5', text: '#991b1b' }};
+  }}
+  if (cat === 'illness') {{
+    return {{ line: 'rgba(217,119,6,0.85)', bg: '#fffbeb', border: '#fcd34d', text: '#92400e' }};
+  }}
+  return {{ line: 'rgba(79,70,229,0.85)', bg: '#eef2ff', border: '#a5b4fc', text: '#3730a3' }};
+}}
+
+const milestonePlugin = {{
+  id: 'milestoneMarkers',
+  afterDatasetsDraw(chart) {{
+    const milestones = DATA.milestones || [];
+    if (!milestones.length) return;
+    const {{ ctx, chartArea, scales }} = chart;
+    const xScale = scales.x;
+    if (!xScale || !chartArea) return;
+
+    const isCategory = xScale.type === 'category';
+    const placedBoxes = [];
+
+    ctx.save();
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textBaseline = 'middle';
+
+    for (const m of milestones) {{
+      let xPx;
+      if (isCategory) {{
+        const idx = DATA.qLabels.indexOf(m.quarter);
+        if (idx === -1) continue;
+        xPx = xScale.getPixelForValue(idx);
+      }} else {{
+        xPx = xScale.getPixelForValue(m.tsMs);
+      }}
+      if (xPx < chartArea.left || xPx > chartArea.right) continue;
+
+      const c = milestoneColors(m.category);
+
+      // Dashed vertical marker line
+      ctx.save();
+      ctx.strokeStyle = c.line;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(xPx, chartArea.top);
+      ctx.lineTo(xPx, chartArea.bottom);
+      ctx.stroke();
+      ctx.restore();
+
+      // Rounded pill label near top of chartArea (staggered if overlapping)
+      const text = `${{m.label}} (${{m.date}})`;
+      const padX = 6;
+      const boxH = 19;
+      const textW = ctx.measureText(text).width;
+      const boxW = textW + padX * 2;
+      let boxX = xPx - boxW / 2;
+      boxX = Math.max(chartArea.left + 2, Math.min(boxX, chartArea.right - boxW - 2));
+      let boxY = chartArea.top + 6;
+      for (const prev of placedBoxes) {{
+        if (boxX < prev.x + prev.w + 4 && boxX + boxW + 4 > prev.x && Math.abs(boxY - prev.y) < boxH + 3) {{
+          boxY = prev.y + boxH + 4;
+        }}
+      }}
+      placedBoxes.push({{ x: boxX, y: boxY, w: boxW }});
+
+      ctx.save();
+      ctx.fillStyle = c.bg;
+      ctx.strokeStyle = c.border;
+      ctx.lineWidth = 1;
+      const r = 4;
+      ctx.beginPath();
+      ctx.moveTo(boxX + r, boxY);
+      ctx.lineTo(boxX + boxW - r, boxY);
+      ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+      ctx.lineTo(boxX + boxW, boxY + boxH - r);
+      ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+      ctx.lineTo(boxX + r, boxY + boxH);
+      ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+      ctx.lineTo(boxX, boxY + r);
+      ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = c.text;
+      ctx.fillText(text, boxX + padX, boxY + boxH / 2 + 0.5);
+      ctx.restore();
+    }}
+
+    ctx.restore();
+  }},
+}};
+
+Chart.register(milestonePlugin);
 
 new Chart(document.getElementById('chartEf'), {{
   type: 'line',
@@ -1208,12 +1414,19 @@ def main() -> int:
     )
     parser.add_argument("--data-dir", default="data", help="Data directory (default: data)")
     parser.add_argument("--reports-dir", default="reports", help="Reports output directory (default: reports)")
+    parser.add_argument(
+        "--milestones",
+        default=None,
+        help="Optional milestones JSON path (default: <data-dir>/milestones.json)",
+    )
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir)
     rides_dir = data_dir / "rides"
     summary_path = data_dir / "rides_summary.json"
+    milestones_path = Path(args.milestones) if args.milestones else (data_dir / "milestones.json")
     reports_dir = Path(args.reports_dir)
+    milestones = _load_milestones(milestones_path)
 
     if not rides_dir.is_dir():
         print(f"Error: rides directory not found: {rides_dir}", file=sys.stderr)
@@ -1363,6 +1576,7 @@ def main() -> int:
         roll30_hrr=roll30_hrr,
         quarterly_rollups=quarterly_rollups,
         ef_drop_rides_recent=ef_drop_recent,
+        milestones=milestones,
         latest_dt=latest_dt,
         earliest_dt=earliest_dt,
         out_path=html_path,
@@ -1375,6 +1589,7 @@ def main() -> int:
         quarterly_rollups=quarterly_rollups,
         ef_drop_rides_recent=ef_drop_recent,
         ef_drop_rides_all=ef_drop_all,
+        milestones=milestones,
         latest_dt=latest_dt,
         earliest_dt=earliest_dt,
         out_path=md_path,
@@ -1405,6 +1620,7 @@ def main() -> int:
     print(f"Rides with HRR-60:       {hrr_total}")
     print(f"All-time EF_DROP_FLAG:   {len(ef_drop_all)}")
     print(f"2026 EF_DROP_FLAG:       {len(ef_2026)}")
+    print(f"Milestones loaded:       {len(milestones)}")
     print(f"Runtime:                 {elapsed_wall:.2f} s")
     print("\nGenerated files:")
     for p in (summary_path, html_path, md_path):

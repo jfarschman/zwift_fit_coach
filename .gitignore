@@ -2,6 +2,7 @@
 zwift_fit_files/
 data/rides/
 data/rides_summary.json
+data/milestones.json
 reports/
 
 # Python & virtual environments
