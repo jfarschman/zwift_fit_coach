@@ -2,6 +2,7 @@
 zwift_fit_files/
 data/rides/
 data/rides_summary.json
+reports/
 
 # Python & virtual environments
 __pycache__/
