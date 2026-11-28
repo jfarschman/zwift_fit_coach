@@ -1,6 +1,7 @@
 # Raw FIT binaries and large per-ride JSONs
 zwift_fit_files/
 data/rides/
+data/rides_summary.json
 
 # Python & virtual environments
 __pycache__/
