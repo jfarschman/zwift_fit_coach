@@ -1,0 +1,13 @@
+# Raw FIT binaries and large per-ride JSONs
+zwift_fit_files/
+data/rides/
+
+# Python & virtual environments
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS & local scratch files
+.DS_Store
+zp_activities.json
